@@ -93,6 +93,40 @@ The asymmetry that defines the class: source review is done once, by people with
 
 A secure-code review is a trust-map exercise that happens to use grep -- find where the code decides what to believe, because that is where every real vulnerability lives, and no scanner knows what your code believes.
 
+## The dialectic: the strongest defense is sandboxing at the boundary -- and Python's own packaging model undercuts it
+
+The review finds the sinks; the runtime decides whether a sink is survivable. Sandboxing -- seccomp profiles, containers, OS-level isolation -- turns a shell-execution sink into a contained error, which is why the boundary is worth more than any amount of grep. The problem is Python's packaging culture: dependencies install with arbitrary setup hooks, wheels carry native code, and the "environment" is routinely a shared interpreter with full host user privileges. The container helps only if the container's own supply chain is sound, and the base image is another packaging decision. So the dialectic loops: the boundary is made of the same material as the code it isolates. What would actually hold? A minimal, digest-pinned base image; dependency installation with build isolation and no legacy setup.py paths; runtime profiles that remove syscalls the application demonstrably never makes (the audit-hook telemetry in this file is how you learn which those are); and accepting that some sinks will fire, which is why the audit hook egress correlation exists. Is that a lot of moving parts for one language's hygiene? It is, and the payoff is measured in the incident that does not happen -- which is exactly the kind of payoff that loses budget arguments. The review method's contribution is making the boundary gaps visible as findings, so the argument is at least held with evidence.
+
+## End-to-end trace: one queue message from tenant write to shell execution
+
+Follow the payload through the seams this file keeps flagging. (1) Entry -- a tenant-controlled string arrives on a queue; the producer validates shape, the consumer trusts it, and the seam between them is where the review begins. (2) Deserialization -- the consumer unpickles the message body because "the queue is internal"; the pickle is the sink, and everything upstream was decoration. (3) Escalation -- the gadget chain runs a command under the worker's user; the worker holds credentials for the object store and the database, because one service one role was a planning aspiration. (4) Lateral reach -- the shell lists the environment, finds the store token, and reads other tenants' buckets; the type system never objected because no type ever promised isolation. (5) The boundary audit -- at every rung, the artifact is visible: a subprocess spawn from a deserialization call, an egress to internal metadata, a credential in the environment. The audit-hook rule later in this file fires on rungs 3 through 5; nothing earlier catches it, because pickling is a legitimate operation everywhere else in the codebase. (6) Containment -- with the runtime profile restricting the worker to its queue and its own bucket, the chain stops at rung 3 and the payload produces an exception instead of a breach. (7) The review finding -- the report cites the seam, the sink, the credential scope, and the boundary delta, in that order, so the fix lands as three scoped changes rather than one sermon. The trace's moral: the exploit is one line of code; the defense is three configuration decisions that were each somebody's postponed ticket.
+
+## Actor tiers on the same weakness
+
+A mass scanner finds pickle consumers only when they are exposed; internal queue seams are invisible to external scanning, which is why the commodity tier rarely reaches them. A targeted adversary who obtains any foothold inside the VPC treats every internal queue and cache as an attack surface and picks the sink matching the worker's version; their prerequisite is the foothold, so the boundary work matters most exactly where they arrive. A supply-chain adversary skips the application entirely: one malicious wheel in the dependency tree executes inside the worker with all its privileges, and the review never sees it because the sink is in the dependency, not the code. Three tiers, one conclusion: credential scoping and the audit hook are the only controls that touch all three.
+
+## Detection artifact: PEP 578 audit hook with egress correlation
+
+```text
+# detection_rule: audit hook sink + egress correlation
+# intent: make dangerous runtime events observable and correlated
+DEPLOY:   sys.addaudithook in worker entrypoints (PEP 578)
+EVENTS:   exec, compile, subprocess spawn, pickle.loads, open on
+          sensitive paths, socket.connect, os.environ reads
+ENRICH:   correlate hook events with subsequent egress within 10s:
+          exec/connect pair from one process = P2
+          pickle.loads followed by exec = P1 (deserialization chain)
+SUPPRESS: documented compile/queue frameworks by path prefix, with owners
+TUNE:     monthly review of event histogram; a hook that fires 0 times is
+          either a quiet estate or a hook that was never imported (verify)
+```
+
+The last line is the operational trap: audit hooks fail silent when not installed, so the histogram is also a liveness check.
+
+## What I would hunt next
+
+Two threads. First: sink-to-boundary mapping as a generated artifact -- for each sink the review catalogs, record whether the current runtime profile would contain it; the uncontained subset is the honest patch queue, and most teams have never seen theirs. Second: wheel-level audit -- hashing installed wheels against a reviewed allowlist and alerting on first-seen digests in production environments would have caught several public supply-chain incidents at install time; the tooling is an afternoon and the data already exists in the lockfile. Both move the boundary conversation from philosophy to checklist, which is where budgets can actually be won.
+
 ---
 
 **Hasan Adibara** -- Pentest Team Lead (MTN Irancell), Red Team Operations, Web & Network Penetration Testing. PTES / OWASP / MITRE ATT&CK.
