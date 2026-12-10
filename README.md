@@ -2,6 +2,8 @@
 
 `eval()` is the finding every scanner catches. The finding that matters is usually one line earlier: the place where someone decided what to trust -- a config value read from a database that governs whether a subprocess call gets `shell=True`, and nobody ever thought of that config as attacker-adjacent input. Twelve years of reviewing Python for red-team and product-security work have drilled one pattern into me: the dangerous line is almost never the dangerous function. My thesis: in Python more than any other language, the review's product is a trust map -- the drawing of where data crosses from lesser to greater privilege -- and grep is only the pencil.
 
+The cost accounting starts before the first grep, because review time is the scarcest resource on any engagement. A scanner pass over a 100,000-line Python service flags on the order of 200 to 600 items; human triage at two minutes each is seven to twenty hours, most of it spent on non-findings. The trust-map-first method inverts that ratio: two to three hours of boundary drawing, then greps that target junctions rather than functions, and the resulting shortlist runs to a couple dozen items and perhaps thirty verification requests. The point is not speed. It is that a review process which burns its first day on scanner noise produces a rushed, shallow map exactly where depth was the product.
+
 ## The trust map comes before the grep
 
 My review starts by drawing three boundaries on the codebase. First, where external input enters: HTTP handlers, message-queue consumers, file parsers, environment variables, and -- the one everyone forgets -- data read from the application's own database or cache, which is attacker-written data from some earlier request. Second, where privileges change: `subprocess`, file writes, deserialization, SQL/LDAP construction, template rendering, and anything touching credentials. Third, where the two meet without a validation layer designed for that specific boundary.
@@ -17,6 +19,14 @@ rg -n "verify\s*=\s*False|check_hostname|CipherString" --type py
 rg -n "eval\(|exec\(|__import__|importlib" --type py
 ```
 
+## The operator decision path
+
+The first fork is where to begin reading. The tempting option is to start at the sink greps, because they produce immediate candidates. Wrong turn, and it costs a specific way: without the entry-point inventory you cannot judge trust distance, so every candidate reads as equally scary, and you either over-report `eval()` in a genuinely unreachable admin tool or under-report a queue consumer whose messages another tenant can write. The right sequence is entry points, then privilege edges, then the greps -- the greps are a cross-reference tool for a map you already hold.
+
+The second fork comes when a sink has a wrapper: `safe_eval`, a sanitizer, a validation decorator. The tempting option is to accept the wrapper's name as its contract. Wrong turn, and the reason is Python-specific: the wrapper's power is exactly its reach, and wrappers routinely guard one pattern while the sink accepts adjacent ones. A sanitizer that strips quotes from a value flowing into an ORM `text()` fragment does nothing against identifier interpolation; a "safe eval" that blocks builtins dies to dunder traversal unless it runs a real AST allowlist. The right move is reading the wrapper with the same suspicion as the sink, and testing it with the adjacent pattern, not the documented one.
+
+The third fork is severity: when a trust violation is confirmed, do you report the sink or the boundary? The tempting option is the sink -- it is concrete, it has a line number, triage likes line numbers. Wrong turn, because fixing the sink instance leaves the class alive; I have re-found the same pickle boundary in three different services of one client over two years because each fix was per-call. The right move is the boundary fix in the recommendation, with the sink as evidence, and -- the part that takes courage -- saying plainly in the report that the class lives in the architecture, not the function.
+
 ## The sink catalog, filtered by what actually decides severity
 
 The sink catalog is well known, so I record the conditions that decide whether each is a finding. `eval()`/`exec()`: the condition is input reachability with non-trivial trust distance; I once found `eval()` on a "trusted" job-spec field settable through a queue another tenant could write -- same function the scanner flagged, severity entirely in the trust map. `pickle.load()` and `yaml.load()` without `Loader=SafeLoader`: RCE by design, and the recurring real-world version is deserializing session or cache data from a store whose integrity boundary is weaker than the application's -- an unauthenticated Redis on an internal network, a cache shared across tenants. The fix is architectural ("never unpickle data that crossed a privilege edge"), not per-call, which is a statement scanners do not make.
@@ -25,7 +35,7 @@ The sink catalog is well known, so I record the conditions that decide whether e
 
 ## The sink family nobody greps
 
-`yaml.safe_load` is fine. `pickle`-backed multiprocessing is not: `ProcessPoolExecutor` pickles task arguments, and `marshal` and `shelve` carry the same execution primitive into data pipelines reviewers treat as plumbing. Every one of them is a deserialization sink wearing a plumbing uniform.
+`yaml.safe_load` is fine. `pickle`-backed multiprocessing is not: `ProcessPoolExecutor` pickles task arguments, and `marshal` and `shelve` carry the same execution primitive into data pipelines reviewers treat as plumbing. Every one of them is a deserialization sink wearing a plumbing uniform. The quantitative framing that convinces architecture teams: unpickling one attacker-controlled payload is a single gadget chain away from code execution, and the public gadget catalogs for common libraries run to dozens of chains -- the defender is not resisting one exploit, they are resisting a pattern library.
 
 ## The type system is not a validation layer
 
@@ -48,6 +58,14 @@ Each of these is a trust decision expressed as an implementation detail, which i
 | ORM raw fragment | identifier interpolation | allowlist identifiers, not values | rarely |
 | `lru_cache` on per-user fn | args lack user identity | key includes principal or drop cache | no |
 | symlink-following open | path check on string, not target | `realpath` + `commonpath` containment | no |
+
+## Failure modes and how they lie to you
+
+The first failure is the unreachable sink that is not. You trace a `shell=True` call to a config source, the config is admin-only, you mark it informational. Wrong recovery is stopping at the config's own code. Right recovery is asking who writes that config -- through the admin API, through a bulk-import feature, through a migration script that copies it from staging. Half the "trusted config" paths I have broken were trusted only because the reviewer never walked the write side.
+
+The second failure is the wrapper that works in the test and not in production. Your PoC against the sanitizer fails, so you close the candidate -- but the test payload went through a JSON round-trip that normalized the metacharacter your real attack needs. How you notice: the sink receives a different byte sequence than you sent. Wrong recovery is declaring the wrapper safe on the failed test; right recovery is instrumenting the sink (even a one-line log of the exact argument at the sink) and re-running the probe so the evidence is what the sink ate, not what you hoped it would.
+
+The third failure is the review that finds everything and changes nothing. You deliver forty findings, the team fixes the top three sinks, and the trust map -- the actual product -- is filed as a nice-to-have. How you notice: the next engagement's sweep finds the same boundaries under new function names. The recovery is structural: lead the report with the boundary fixes, rank sinks as evidence rather than as the finding list, and get the map attached to the architecture documentation where refactors will actually see it.
 
 ## What a finished finding looks like
 
