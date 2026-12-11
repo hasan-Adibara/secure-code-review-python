@@ -1,0 +1,21 @@
+# Secure code review of Python -- hunt the decisions, not the dangerous
+# functions. Runtime audit hook over fixture code only; no packet leaves the
+# lab (TEST-NET-3 target is recorded, never connected).
+#
+# Recipe (VM or container, reproducible in under 30 minutes):
+#   docker compose up -d audit
+#   docker compose exec audit python /lab/hook.py
+#
+# This is the detection artifact half of the notes: make dangerous runtime
+# events observable and correlated.
+
+services:
+  audit:
+    image: python:3.12-alpine
+    container_name: py-audit
+    working_dir: /lab
+    volumes:
+      - ../v5-poc/secure-code-review-python-poc.py:/lab/hook.py:ro
+      - ./secure-code-review-python-fixture:/lab/fixture:ro
+    command: >
+      sh -c "python /lab/hook.py"
