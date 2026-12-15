@@ -147,3 +147,14 @@ v5-lab/secure-code-review-python-lab.yml runs the recorder in a stock python con
 ---
 
 **Hasan Adibara** -- Pentest Team Lead (MTN Irancell), Red Team Operations, Web & Network Penetration Testing. PTES / OWASP / MITRE ATT&CK.
+
+## The senior layer
+
+### Where it breaks at scale
+`eval`, pickle, and SQL-string findings are the entry ticket; the senior surface is *Python's trust-transfer idioms* — `yaml.load` in a config path, `subprocess` with `shell=True` fed by anything, deserialization reaching into ORM filter construction, and the mutable-default/multiple-inheritance metaprogramming corners where framework magic becomes injection. At scale you are reviewing the framework boundaries: the Flask before_request, the Django middleware chain, the Celery task that re-parses what the web layer already validated.
+
+### The advanced variant
+Two disciplines past sinks: *the async trust gap* (state shared across coroutines, TOCTOU between check and use in async handlers — the race class Python's sync-era reviews never covered), and *the dependency boundary* (the vendored library doing the dangerous thing on your behalf, pinned two years ago; review the supply chain's code, not just its versions). The advanced proof includes a working PoC per finding, because Python's dynamicism means "should be exploitable" and "is exploitable" diverge more than in most languages.
+
+### The hand-off
+The methodology frame is `secure-code-review-methodology`; the C#-sibling review is `secure-code-review-dotnet`; the PHP sibling is `secure-code-review-php`; dependency context pairs with `supply-chain-attack-surface`.
