@@ -19,7 +19,7 @@ rg -n "verify\s*=\s*False|check_hostname|CipherString" --type py
 rg -n "eval\(|exec\(|__import__|importlib" --type py
 ```
 
-## The operator decision path
+## The operator's forks
 
 The first fork is where to begin reading. The tempting option is starting at the sink greps, which produce immediate candidates. Wrong turn, and it costs a specific way: without the entry-point inventory you cannot judge trust distance, so every candidate reads equally scary, and you either over-report `eval()` in an unreachable admin tool or under-report a queue consumer another tenant can write. The right sequence is entry points, then privilege edges, then the greps -- a cross-reference tool for a map you already hold.
 
@@ -93,11 +93,11 @@ The asymmetry that defines the class: source review happens once, by people with
 
 A secure-code review is a trust-map exercise that happens to use grep -- find where the code decides what to believe, because that is where every real vulnerability lives, and no scanner knows what your code believes.
 
-## The dialectic: the strongest defense is sandboxing at the boundary -- and Python's own packaging model undercuts it
+## Steel-manning the defense: the strongest defense is sandboxing at the boundary -- and Python's own packaging model undercuts it
 
 The review finds the sinks; the runtime decides whether a sink is survivable. Sandboxing -- seccomp profiles, containers, OS isolation -- turns a shell-execution sink into a contained error, which is why the boundary is worth more than any amount of grep. The problem is Python's packaging culture: dependencies install with arbitrary setup hooks, wheels carry native code, and the "environment" is routinely a shared interpreter with host privileges. The container helps only if its own supply chain is sound, and the base image is another packaging decision. So the dialectic loops: the boundary is made of the same material as the code it isolates. What would actually hold? A minimal digest-pinned base image; dependency installation with build isolation and no legacy setup.py paths; runtime profiles removing syscalls the application never makes (audit-hook telemetry shows which); and accepting that some sinks will fire, which is why audit-hook egress correlation exists. Is that a lot of moving parts for one language? Yes, and the payoff is measured in the incident that does not happen -- exactly the kind of payoff that loses budget arguments. The review method's contribution is making the boundary gaps visible as findings, so the argument is held with evidence.
 
-## End-to-end trace: one queue message from tenant write to shell execution
+## The whole path once: one queue message from tenant write to shell execution
 
 Follow the payload through the seams this file keeps flagging. (1) Entry -- a tenant-controlled string arrives on a queue; the producer validates shape, the consumer trusts it, and the seam is where the review begins. (2) Deserialization -- the consumer unpickles the message body because "the queue is internal"; the pickle is the sink, everything upstream was decoration. (3) Escalation -- the gadget chain runs a command under the worker's user; the worker holds credentials for the object store and the database, because one-service-one-role was a planning aspiration. (4) Lateral reach -- the shell lists the environment, finds the store token, and reads other tenants' buckets; no type ever promised isolation. (5) The boundary audit -- at every rung the artifact is visible: a subprocess spawn from a deserialization call, an egress to internal metadata, a credential in the environment. The audit-hook rule fires on rungs 3 through 5; nothing earlier catches it, because pickling is legitimate everywhere else in the codebase. (6) Containment -- with the runtime profile restricting the worker to its queue and its own bucket, the chain stops at rung 3 and the payload produces an exception, not a breach. (7) The report cites the seam, the sink, the credential scope, and the boundary delta, in that order, so the fix lands as three scoped changes rather than one sermon. The moral: the exploit is one line of code; the defense is three configuration decisions that were each somebody's postponed ticket.
 
